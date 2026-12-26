@@ -121,6 +121,7 @@ final class CaptureCardStream: NSObject, AVCaptureVideoDataOutputSampleBufferDel
     private var handlerLease: UUID?
     private var pendingStop: DispatchWorkItem?
     private var lastSize = (width: 0, height: 0)
+    private var lastFrameAt: CFAbsoluteTime = 0
     private var framesSinceLog = 0
     private var dropsSinceLog = 0
     private var lastStatsAt = Date()
@@ -184,6 +185,7 @@ final class CaptureCardStream: NSObject, AVCaptureVideoDataOutputSampleBufferDel
 
     /// Who gets frames now (the newest TailRemote stream).
     func setFrameHandler(_ handler: @escaping (CVPixelBuffer, Int64) -> Void, lease: UUID) {
+        CardLog.write("viewer stream attached \(lease.uuidString.prefix(8))")
         handlerLock.withLock {
             frameHandler = handler
             handlerLease = lease
@@ -216,8 +218,10 @@ final class CaptureCardStream: NSObject, AVCaptureVideoDataOutputSampleBufferDel
             handlerLease = nil
             return true
         }
+        CardLog.write("viewer stream ended \(lease.uuidString.prefix(8))\(current ? "" : " (already replaced)")")
         guard current else { return }
         queue.async {
+            self.lastFrameAt = 0
             self.pendingStop?.cancel()
             let stop = DispatchWorkItem { [weak self] in
                 guard let self else { return }
@@ -237,6 +241,13 @@ final class CaptureCardStream: NSObject, AVCaptureVideoDataOutputSampleBufferDel
             CardLog.write("frame size \(lastSize.width)x\(lastSize.height) -> \(w)x\(h)")
             lastSize = (w, h)
         }
+        // A gap means the card itself stopped sending (HDMI dropout, USB stall): the
+        // stream freezes on the phone even though the network is fine.
+        let now = CFAbsoluteTimeGetCurrent()
+        if lastFrameAt > 0, now - lastFrameAt > 0.3 {
+            CardLog.write("card gap: no frames for \(Int((now - lastFrameAt) * 1000)) ms")
+        }
+        lastFrameAt = now
         framesSinceLog += 1
         logStatsIfDue()
         let stamp = CMTimeConvertScale(sampleBuffer.presentationTimeStamp, timescale: 1_000_000_000, method: .default)

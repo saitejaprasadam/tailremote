@@ -482,6 +482,7 @@ private final class ActiveSession {
                 if !self.closed {
                     self.didFail?(error)
                     NSLog("Capture start failed: %@", error.localizedDescription)
+                    CardLog.write("capture start failed: \(error.localizedDescription)")
                     self.didFinish?()
                 }
                 throw error
@@ -538,6 +539,7 @@ private final class ActiveSession {
     }
 
     private func recreateCaptureStream() async throws {
+        CardLog.write("capture restart (screen wake or display change) on display \(displayID)")
         if let oldStream = capture.detachStream() {
             if captureStarted {
                 captureStarted = false
@@ -565,6 +567,7 @@ private final class ActiveSession {
         if let lastError, !closed {
             didFail?(lastError)
             NSLog("Screen capture restart failed: %@", lastError.localizedDescription)
+            CardLog.write("capture restart failed: \(lastError.localizedDescription)")
             didFinish?()
         }
     }
