@@ -466,9 +466,9 @@ private final class ActiveSession {
                     }
                     throw MediaError("Session closed.")
                 }
-                try await stream.startCapture()
+                try await stream.begin()
                 if self.closed {
-                    try? await stream.stopCapture()
+                    try? await stream.end()
                     let detached = self.capture.detachStream() ?? stream
                     self.capture.removeOutput(from: detached)
                     throw MediaError("Session closed.")
@@ -521,9 +521,9 @@ private final class ActiveSession {
                 }
                 return
             }
-            try await newStream.startCapture()
+            try await newStream.begin()
             if closed {
-                try? await newStream.stopCapture()
+                try? await newStream.end()
                 let detached = capture.detachStream() ?? newStream
                 capture.removeOutput(from: detached)
                 return
@@ -541,7 +541,7 @@ private final class ActiveSession {
         if let oldStream = capture.detachStream() {
             if captureStarted {
                 captureStarted = false
-                try? await oldStream.stopCapture()
+                try? await oldStream.end()
             }
             capture.removeOutput(from: oldStream)
         }
@@ -637,7 +637,7 @@ private final class ActiveSession {
             captureStarted = false
             let capture = self.capture
             Task { @MainActor in
-                try? await stream.stopCapture()
+                try? await stream.end()
                 capture.removeOutput(from: stream)
                 #if !TAILREMOTE_RELEASE_APP
                 capture.trace?.flush()
