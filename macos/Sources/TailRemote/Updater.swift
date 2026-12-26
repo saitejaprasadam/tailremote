@@ -112,6 +112,9 @@ final class AppUpdater {
 
     func startAutomaticChecks() {
         guard periodicTimer == nil else { return }
+        // This is a local build with the capture-card source. An official update would
+        // replace it, so don't offer one while that mode is set up.
+        guard CaptureCardConfig.displayName == nil else { return }
         let timer = DispatchSource.makeTimerSource(queue: .main)
         timer.schedule(deadline: .now() + .seconds(6), repeating: .seconds(24 * 60 * 60), leeway: .seconds(60))
         timer.setEventHandler { [weak self] in

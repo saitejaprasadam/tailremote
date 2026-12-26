@@ -66,7 +66,7 @@ struct H264HighLevel {
 final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     private let transport: TailRTCSession
     private let queue = DispatchQueue(label: "TailRemote.capture", qos: .userInteractive)
-    @MainActor private(set) var stream: SCStream?
+    @MainActor private(set) var stream: CaptureStreamHandle?
     @MainActor private var config: SCStreamConfiguration?
     private var nativePixelSize = (width: 2, height: 2)
     private var fps = 60
@@ -149,7 +149,7 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     @MainActor
-    func detachStream() -> SCStream? {
+    func detachStream() -> CaptureStreamHandle? {
         transport.advanceVideoEncoderGeneration()
         let current = stream
         stream = nil
@@ -173,7 +173,8 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     @MainActor
-    func removeOutput(from stream: SCStream) {
+    func removeOutput(from stream: CaptureStreamHandle) {
+        guard let stream = stream as? SCStream else { return }   // a capture card has nothing to detach
         try? stream.removeStreamOutput(self, type: .screen)
     }
 
@@ -311,6 +312,10 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         self.maxSize = maxSize
         self.showCursor = showCursor
         self.displayID = displayID
+        if CaptureCardConfig.uses(displayID) {
+            try await prepareCaptureCard(generation: generation)
+            return
+        }
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         try Task.checkCancellation()
         guard let display = content.displays.first(where: { $0.displayID == displayID }) else {
@@ -348,6 +353,37 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         self.config = config
         self.stream = stream
     }
+
+    /// Reads this display's picture from the capture card instead of ScreenCaptureKit,
+    /// so apps that hide themselves during screen capture keep showing.
+    @MainActor
+    private func prepareCaptureCard(generation: UInt64) async throws {
+        try await CaptureCardStream.ensureCameraAccess()
+        try Task.checkCancellation()
+        let shared = try CaptureCardStream.shared(deviceName: CaptureCardConfig.deviceName)
+        let color = MediaColor.standard
+        let card = CaptureCardLease(card: shared) { [weak self] image, stampNs in
+            guard let self else { return }
+            color.tag(image)
+            self.pushCapturedFrame(image, timestampNs: stampNs)
+        }
+        nativePixelSize = card.pixelSize
+        let (width, height) = card.pixelSize
+        let transport = self.transport
+        DispatchQueue.global(qos: .userInteractive).async {
+            transport.prepareVideoEncoder(width: width, height: height, color: color, generation: generation)
+        }
+        clearActiveStream()   // ScreenCaptureKit callbacks don't apply to the card
+        queue.async {
+            self.queueColor = color
+            self.queueColorTransition = false
+        }
+        config = nil
+        stream = card
+    }
+
+    @MainActor
+    private var usingCaptureCard: Bool { stream is CaptureCardLease }
 
     @MainActor
     func reprepare(displayID: CGDirectDisplayID) async throws {
@@ -416,7 +452,7 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
 
     @MainActor
     func refreshGeometry() async throws {
-        guard let stream, let config, displayID != 0 else { return }
+        guard let stream = stream as? SCStream, let config, displayID != 0 else { return }
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         try Task.checkCancellation()
         guard let display = content.displays.first(where: { $0.displayID == displayID }) else { return }
@@ -474,7 +510,20 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
 
     @MainActor
     func switchDisplay(to newDisplayID: CGDirectDisplayID, fps: Int? = nil, showCursor: Bool? = nil) async throws {
-        guard let stream, let config else { throw MediaError("Capture stream is not active.") }
+        // Moving to or from the capture card swaps the whole source, not just the filter.
+        if usingCaptureCard || CaptureCardConfig.uses(newDisplayID) {
+            guard let limits else { throw MediaError("Capture stream is not configured.") }
+            if let old = detachStream() {
+                try? await old.end()
+                removeOutput(from: old)
+            }
+            resetFrameStateForRestart()
+            try await prepare(displayID: newDisplayID, fps: fps ?? self.fps, limits: limits,
+                              maxSize: maxSize, showCursor: showCursor ?? self.showCursor)
+            try await stream?.begin()
+            return
+        }
+        guard let stream = stream as? SCStream, let config else { throw MediaError("Capture stream is not active.") }
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         guard let display = content.displays.first(where: { $0.displayID == newDisplayID }) else {
             throw MediaError("Display not found.")
@@ -553,7 +602,7 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         if let showCursor {
             self.showCursor = showCursor
         }
-        guard let stream, let config else { return }
+        guard let stream = stream as? SCStream, let config else { return }
         if fps != nil || updateMaxSize { applyFittedSize(to: config) }
         if let fps {
             config.minimumFrameInterval = Self.minimumFrameInterval(for: fps)

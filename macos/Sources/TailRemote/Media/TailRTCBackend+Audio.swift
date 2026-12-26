@@ -256,6 +256,13 @@ extension TailRTCSession {
         }
         hasAudio = true
         guard useSystemAudioCapture, systemAudioCaptureTask == nil else { return }
+        // System audio comes from a ScreenCaptureKit display stream, which apps like Citrix
+        // treat as screen capture and grey out for. Capture-card mode exists to avoid that.
+        guard CaptureCardConfig.displayName == nil else {
+            // Use the card's HDMI sound instead: no screen capture involved.
+            startCaptureCardAudio()
+            return
+        }
         let output = TailRTCSystemAudioOutput { [weak self] pcm, hostTime in
             self?.pushAudioPCM(pcm, hostTime: hostTime)
         }
@@ -311,7 +318,38 @@ extension TailRTCSession {
     }
 
     @MainActor
+    private func startCaptureCardAudio() {
+        let key = ObjectIdentifier(self)
+        let already = CaptureCardAudio.activeLock.withLock { CaptureCardAudio.active[key] != nil }
+        guard !already else { return }
+        Task { @MainActor [weak self] in
+            guard await CaptureCardAudio.ensureMicrophoneAccess() else {
+                NSLog("Capture card sound: microphone access is off for TailRemote")
+                return
+            }
+            guard let self, self.hasAudio else { return }
+            do {
+                let audio = try CaptureCardAudio(deviceName: CaptureCardConfig.deviceName) { [weak self] pcm in
+                    self?.pushAudioPCM(pcm, hostTime: 0)
+                }
+                CaptureCardAudio.activeLock.withLock { CaptureCardAudio.active[key] = audio }
+                audio.start()
+            } catch {
+                NSLog("Capture card sound failed: %@", error.localizedDescription)
+            }
+        }
+    }
+
+    @MainActor
+    private func stopCaptureCardAudio() {
+        let key = ObjectIdentifier(self)
+        let audio = CaptureCardAudio.activeLock.withLock { CaptureCardAudio.active.removeValue(forKey: key) }
+        audio?.stop()
+    }
+
+    @MainActor
     func disableAudioPipeline() {
+        stopCaptureCardAudio()
         stopSystemAudioCapture()
         audioLock.withLock {
             opusEncoder = nil
