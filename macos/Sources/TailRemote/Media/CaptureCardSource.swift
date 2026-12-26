@@ -127,6 +127,7 @@ final class CaptureCardStream: NSObject, AVCaptureVideoDataOutputSampleBufferDel
     private var lastStatsAt = Date()
     private(set) var pixelSize = (width: 1920, height: 1080)
     private var observers: [NSObjectProtocol] = []
+    private var device: AVCaptureDevice?
 
     private init(deviceName: String) throws {
         super.init()
@@ -145,6 +146,7 @@ final class CaptureCardStream: NSObject, AVCaptureVideoDataOutputSampleBufferDel
             throw MediaError("Capture card '\(deviceName)' not found.")
         }
 
+        self.device = device
         let input = try AVCaptureDeviceInput(device: device)
         session.beginConfiguration()
         guard session.canAddInput(input) else {
@@ -202,7 +204,15 @@ final class CaptureCardStream: NSObject, AVCaptureVideoDataOutputSampleBufferDel
                 }
                 if !self.session.isRunning {
                     self.session.startRunning()   // blocks until running
-                    CardLog.write(self.session.isRunning ? "started" : "failed to start")
+                    // Starting the session can reset the frame rate to the device default
+                    // (the card then runs at 20 fps). Lock it again now that it runs.
+                    var rate = ""
+                    if let device = self.device {
+                        rate = lockCaptureCardTo1080p60(device)
+                        let d = device.activeVideoMinFrameDuration
+                        if d.isValid, d.value > 0 { rate += ", now \(Int((Double(d.timescale) / Double(d.value)).rounded())) fps" }
+                    }
+                    CardLog.write(self.session.isRunning ? "started; \(rate)" : "failed to start")
                 }
                 done.resume()
             }
